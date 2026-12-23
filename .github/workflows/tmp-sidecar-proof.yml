@@ -16,50 +16,27 @@ jobs:
         with: { persist-credentials: false }
       - uses: ./.github/actions/install-node-dependencies
         with: { native-runtime: electron }
-      - name: Swift tests
-        run: swift test --package-path native/computer-use-macos --disable-index-store 2>&1 | tail -60
       - uses: ./.github/actions/build-bun-aot-runtime-asset
         with: { out-dir: '${{ runner.temp }}/rt' }
-      - name: Bun sidecar owner-loss bench
-        run: |
-          set -euo pipefail
-          mv "$RUNNER_TEMP/rt/orca-runtime-darwin-arm64" "$RUNNER_TEMP/rt/orca-runtime"
-          mv "$RUNNER_TEMP/rt/orca-runtime-darwin-arm64.libsqlite3.dylib" "$RUNNER_TEMP/rt/orca-runtime.libsqlite3.dylib"
-          pnpm bench:macos-computer-helper-owner-loss --expect reaped --trials 1 --bun-runtime "$RUNNER_TEMP/rt/orca-runtime"
-      - name: Product path pairs
-        if: always()
+      - name: Released app
         run: |
           set -euo pipefail
           BUN=$(ls "$RUNNER_TEMP"/orca-bun-aot-1.5.0/package/bin/bun)
           "$BUN" build src/main/computer/sidecar-transport/computer-sidecar-process.ts --target node --format cjs --outfile proof/sidecar.cjs
-          export ORCA_COMPUTER_MACOS_HELPER_APP_PATH="$PWD/native/computer-use-macos/.build/release/Orca Computer Use.app"
-          export PROOF_ENTRY="$PWD/out/main/computer-sidecar.js" PROOF_RUNTIME="$RUNNER_TEMP/rt/orca-runtime" PROOF_OUT="$RUNNER_TEMP/pairs.json"
-          MODE=pairs "$(node -p 'require("electron")')" proof || true
-          cat "$PROOF_OUT"
-      - name: Hardened runtime validity
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hard"; cp "$RUNNER_TEMP"/rt/orca-runtime* "$RUNNER_TEMP/hard/"
-          cp resources/build/entitlements.mac.plist "$RUNNER_TEMP/e.plist"
-          /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' "$RUNNER_TEMP/e.plist"
-          codesign --force --sign - --options runtime --entitlements "$RUNNER_TEMP/e.plist" "$RUNNER_TEMP/hard/orca-runtime"
-          node -e '
-          const {spawn,spawnSync}=require("child_process");const c=spawn(process.argv[1],["--orca-internal-child","computer-sidecar"],{stdio:["ignore","inherit","inherit","ipc"]});
-          setTimeout(()=>{const r=spawnSync("codesign",["--verify","--verbose=4","+"+c.pid],{encoding:"utf8"});console.log("alive",c.exitCode===null,r.status,r.stderr);c.kill("SIGKILL")},3000)' "$RUNNER_TEMP/hard/orca-runtime"
-      - name: Released app
-        if: always()
-        run: |
-          set -euo pipefail
+          swiftc proof/check.swift -o "$RUNNER_TEMP/check"
           mkdir -p "$RUNNER_TEMP/rel" && cd "$RUNNER_TEMP/rel"
           gh release download v1.4.319 -R stablyai/orca -p 'Orca-1.4.319-arm64-mac.zip'
           ditto -xk Orca-1.4.319-arm64-mac.zip .
           cd "$GITHUB_WORKSPACE"
           APP="$RUNNER_TEMP/rel/Orca.app"
-          node proof/release.cjs "$APP"
-          # Old helper: refuses the Bun peer, and accepts any script run by the signed Electron binary.
-          mkdir -p /tmp/anyone/out/main && cp -R out/main/. /tmp/anyone/out/main/
+          node proof/release.cjs "$APP" "$RUNNER_TEMP/check" 2>&1 | grep -v 'Key\|Bool\|Value\|Dict'
           export ORCA_COMPUTER_MACOS_HELPER_APP_PATH="$APP/Contents/Resources/Orca Computer Use.app"
-          export PROOF_ENTRY=/tmp/anyone/out/main/computer-sidecar.js PROOF_RUNTIME="$APP/Contents/Resources/runtime/bun-aot/orca-runtime" PROOF_OUT="$RUNNER_TEMP/skew.json"
-          MODE=skew ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Orca" proof/main.cjs || true
-          cat "$PROOF_OUT"
+          export PROOF_RUNTIME="$APP/Contents/Resources/runtime/bun-aot/orca-runtime"
+          echo "=== old release helper, Bun first"
+          PROOF_ENTRY="$APP/Contents/Resources/app.asar.unpacked/out/main/computer-sidecar.js" PROOF_OUT="$RUNNER_TEMP/a.json" MODE=skew ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Orca" proof/main.cjs || true
+          cat "$RUNNER_TEMP/a.json"
+          echo "=== today's rule: any script run by the signed Electron binary"
+          mkdir -p /tmp/anyone/out/main
+          echo "console.error('arbitrary code'); require('$APP/Contents/Resources/app.asar.unpacked/out/main/computer-sidecar.js')" > /tmp/anyone/out/main/computer-sidecar.js
+          KIND=electron PROOF_ENTRY=/tmp/anyone/out/main/computer-sidecar.js PROOF_OUT="$RUNNER_TEMP/b.json" MODE=skew ELECTRON_RUN_AS_NODE=1 "$APP/Contents/MacOS/Orca" proof/main.cjs || true
+          cat "$RUNNER_TEMP/b.json"

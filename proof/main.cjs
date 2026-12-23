@@ -2,6 +2,13 @@
 const { sleep, command, responsible, helperOf, footprintMb, rssMb } = require('./lib.cjs')
 const { ComputerSidecarProcess } = require('./sidecar.cjs')
 const { writeFileSync } = require('node:fs')
+const realStart = ComputerSidecarProcess.prototype.ensureStarted
+const seen = new Set(), started = []
+ComputerSidecarProcess.prototype.ensureStarted = async function () {
+  const c = await realStart.call(this)
+  if (!seen.has(c)) { seen.add(c); started.push(c.spawnargs.join(' ')); c.stderr.on('data', (d) => console.log('STDERR', String(d))); }
+  return c
+}
 const entry = process.env.PROOF_ENTRY
 const runtime = process.env.PROOF_RUNTIME
 async function once(kind) {
@@ -23,8 +30,8 @@ async function once(kind) {
 }
 async function run() {
   if (process.env.MODE === 'skew') {
-    const r = await once('bun')
-    return [r]
+    const r = await once(process.env.KIND || 'bun')
+    return [{ started, ...r }]
   }
   const out = []
   await once('bun'); await once('electron')
@@ -32,6 +39,6 @@ async function run() {
   return out
 }
 const finish = (v, code) => { writeFileSync(process.env.PROOF_OUT, JSON.stringify(v, null, 1)); process.exit(code) }
-const go = () => run().then((v) => finish(v, 0), (e) => finish({ error: String(e && e.stack), code: e && e.code }, 1))
+const go = () => run().then((v) => finish(v, 0), (e) => finish({ error: String(e && e.stack), code: e && e.code, started }, 1))
 if (process.env.ELECTRON_RUN_AS_NODE) go()
 else require('electron').app.whenReady().then(go)

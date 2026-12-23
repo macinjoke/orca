@@ -9,9 +9,6 @@ const { sleep, sh } = require('./lib.cjs')
   console.log(sh('codesign', ['-dvv', '--entitlements', '-', rt]).out)
   const c = spawn(rt, ['--orca-internal-child', 'computer-sidecar'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
   await sleep(3000)
-  for (const id of ['orca-runtime', 'wrong-identifier']) {
-    const req = `=anchor apple generic and identifier "${id}" and certificate leaf[subject.OU] = "${team}"`
-    console.log('DYNAMIC', id, JSON.stringify(sh('codesign', ['--verify', '--verbose=4', '-R' + req, '+' + c.pid])))
-  }
+  console.log('alive', c.exitCode === null, sh(process.argv[3], [String(c.pid)]).out)
   c.kill('SIGKILL')
 })()
